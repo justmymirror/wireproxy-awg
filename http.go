@@ -150,7 +150,7 @@ func (s *HTTPServer) forward(req *http.Request, conn net.Conn, br *bufio.Reader)
 
 	peer, err := s.dial("tcp", addr)
 	if err != nil {
-		s.logger.Verbosef("HTTP proxy dial to %s failed: %v", addr, err)
+		s.logger.Verbosef("HTTP proxy dial to %s failed: %s", redactHostPort(addr), errReason(err))
 		s.writeSimpleResponse(conn, http.StatusBadGateway, nil)
 		return false
 	}
@@ -250,7 +250,7 @@ func (s *HTTPServer) tunnel(req *http.Request, conn net.Conn, br *bufio.Reader) 
 
 	peer, err := s.dial("tcp", addr)
 	if err != nil {
-		s.logger.Verbosef("HTTP CONNECT to %s failed: %v", addr, err)
+		s.logger.Verbosef("HTTP CONNECT to %s failed: %s", redactHostPort(addr), errReason(err))
 		s.writeSimpleResponse(conn, http.StatusBadGateway, nil)
 		return
 	}

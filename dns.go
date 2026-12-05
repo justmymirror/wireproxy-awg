@@ -72,7 +72,7 @@ func (r *TUNResolver) Resolve(ctx context.Context, name string) (context.Context
 			for _, qname := range namesToQuery {
 				ip, err := r.queryDNS(ctx, dnsServer, qname, qtype)
 				if err == nil && ip != nil {
-					r.logVerbosef("dns: resolved name=%s -> %s via %s", name, ip, dnsServer)
+					r.logVerbosef("dns: resolved name=%s via %s", redactName(name), dnsServer)
 					return ctx, ip, nil
 				}
 				if err != nil {
@@ -87,11 +87,11 @@ func (r *TUNResolver) Resolve(ctx context.Context, name string) (context.Context
 			"no A or AAAA records found after trying %d DNS server(s): %w",
 			len(r.vt.Conf.DNS), lastErr,
 		)
-		r.logErrorf("dns: failed to resolve name=%s: %v", name, err)
+		r.logErrorf("dns: failed to resolve name=%s: %v", redactName(name), err)
 		return ctx, nil, err
 	}
 	err := errors.New("no A or AAAA records found after trying search domains")
-	r.logErrorf("dns: failed to resolve name=%s: %v", name, err)
+	r.logErrorf("dns: failed to resolve name=%s: %v", redactName(name), err)
 	return ctx, nil, err
 }
 
@@ -146,7 +146,7 @@ func (r *TUNResolver) resolveSystem(ctx context.Context, name string) (context.C
 		}
 	}
 	resolveErr := errors.New("no A or AAAA records found via system DNS")
-	r.logErrorf("dns: failed to resolve name=%s: %v", name, resolveErr)
+	r.logErrorf("dns: failed to resolve name=%s: %v", redactName(name), resolveErr)
 	return ctx, nil, resolveErr
 }
 
@@ -204,7 +204,7 @@ func (r *TUNResolver) queryDNS(ctx context.Context, dnsServer, name string, qtyp
 			return ip, nil
 		}
 		return nil, fmt.Errorf("no %s records for %s (%s)",
-			dns.TypeToString[qtype], name, dns.RcodeToString[resp.Rcode])
+			dns.TypeToString[qtype], redactName(name), dns.RcodeToString[resp.Rcode])
 	}
 
 	tcpResp, tcpErr := r.roundTrip(ctx, "tcp", dnsServer, msg)

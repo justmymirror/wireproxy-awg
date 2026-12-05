@@ -50,7 +50,7 @@ func serveSocksConn(server *socks5.Server, dialer *tunDialer, logger *device.Log
 	switch version[0] {
 	case socksVersion5:
 		if err = server.ServeConn(bufioConn{conn, br}); err != nil && !isBenignConnError(err) {
-			logger.Errorf("SOCKS5 ServeConn error for %s: %v", conn.RemoteAddr(), err)
+			logger.Errorf("SOCKS5 ServeConn error for %s: %s", conn.RemoteAddr(), socksErr(err))
 		}
 	case socksVersion4:
 		serveSocks4(dialer, logger, conn, br)
@@ -107,7 +107,7 @@ func serveSocks4(dialer *tunDialer, logger *device.Logger, conn net.Conn, br *bu
 	addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
 	peer, err := dialer.Dial("tcp", addr)
 	if err != nil {
-		logger.Verbosef("SOCKS4 dial to %s failed: %v", addr, err)
+		logger.Verbosef("SOCKS4 dial to %s failed: %s", redactHostPort(addr), errReason(err))
 		writeSocks4Reply(conn, socks4RequestRejected)
 		return
 	}

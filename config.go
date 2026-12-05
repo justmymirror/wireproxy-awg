@@ -166,7 +166,7 @@ func parseBase64KeyToHex(section *ini.Section, keyName string) (string, error) {
 	}
 	result, err := encodeBase64ToHex(key)
 	if err != nil {
-		return result, err
+		return result, fmt.Errorf("%s: %w", keyName, err)
 	}
 
 	return result, nil
@@ -175,10 +175,11 @@ func parseBase64KeyToHex(section *ini.Section, keyName string) (string, error) {
 func encodeBase64ToHex(key string) (string, error) {
 	decoded, err := base64.StdEncoding.DecodeString(key)
 	if err != nil {
-		return "", errors.New("invalid base64 string: " + key)
+		// The value is left out, it may be a private key
+		return "", errors.New("invalid base64 key")
 	}
 	if len(decoded) != 32 {
-		return "", errors.New("key should be 32 bytes: " + key)
+		return "", errors.New("key should be 32 bytes")
 	}
 	return hex.EncodeToString(decoded), nil
 }
@@ -696,7 +697,7 @@ func ParsePeers(cfg *ini.File, peers *[]PeerConfig) error {
 		if sectionKey, err := section.GetKey("PreSharedKey"); err == nil {
 			value, err := encodeBase64ToHex(sectionKey.String())
 			if err != nil {
-				return err
+				return fmt.Errorf("PreSharedKey: %w", err)
 			}
 			peer.PreSharedKey = value
 		}

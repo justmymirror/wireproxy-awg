@@ -199,7 +199,7 @@ func (config *Socks5Config) SpawnRoutine(ctx context.Context, vt *VirtualTun) er
 	logger.Verbosef("SOCKS5 SpawnRoutine started for bindAddress %s", config.BindAddress)
 	var authMethods []socks5.Authenticator
 	if username := config.Username; username != "" {
-		logger.Verbosef("SOCKS5 using authentication with username %s", username)
+		logger.Verbosef("SOCKS5 using authentication")
 		authMethods = append(authMethods, socks5.UserPassAuthenticator{
 			Credentials: socks5.StaticCredentials{username: config.Password},
 		})
