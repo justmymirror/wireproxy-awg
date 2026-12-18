@@ -23,9 +23,12 @@ import (
 	"golang.org/x/net/ipv6"
 )
 
-// RoutineSpawner spawns a routine (e.g. socks5, tcp static routes) after the configuration is parsed
+// RoutineSpawner starts a proxy routine (socks5, http) after the configuration is parsed.
 type RoutineSpawner interface {
-	SpawnRoutine(ctx context.Context, vt *VirtualTun) error
+	// Listen binds the routine's listeners, so a port conflict fails before the proxy reports
+	// itself up. serve accepts connections until ctx is done, and ctx closes the listeners
+	// even if serve never runs.
+	Listen(ctx context.Context, vt *VirtualTun) (serve func() error, err error)
 }
 
 // CredentialValidator stores the authentication data of a socks5 proxy
@@ -193,10 +196,10 @@ func (d *VirtualTun) StartPingIPs() {
 	}()
 }
 
-// SpawnRoutine spawns a socks5 server.
-func (config *Socks5Config) SpawnRoutine(ctx context.Context, vt *VirtualTun) error {
+// Listen binds a socks5 server.
+func (config *Socks5Config) Listen(ctx context.Context, vt *VirtualTun) (func() error, error) {
 	logger := vt.Logger
-	logger.Verbosef("SOCKS5 SpawnRoutine started for bindAddress %s", config.BindAddress)
+	logger.Verbosef("SOCKS5 starting for bindAddress %s", config.BindAddress)
 	var authMethods []socks5.Authenticator
 	if username := config.Username; username != "" {
 		logger.Verbosef("SOCKS5 using authentication")
@@ -208,7 +211,27 @@ func (config *Socks5Config) SpawnRoutine(ctx context.Context, vt *VirtualTun) er
 		authMethods = append(authMethods, socks5.NoAuthAuthenticator{})
 	}
 
+	listener, udpConn, err := listenSocks(config.BindAddress, vt.UDPRelayControl)
+	if err != nil {
+		logger.Errorf("SOCKS5 listen failed: %v", err)
+		return nil, err
+	}
+	logger.Verbosef("SOCKS5 listener bound successfully on %s", listener.Addr())
+
 	dialer := newTUNDialer(vt)
+	relay := newUDPRelay(udpConn, dialer.DialContext, logger.Verbosef)
+	go relay.serve()
+	vt.reportListener("tcp", listener.Addr(), true)
+	vt.reportListener("udp", udpConn.LocalAddr(), true)
+	go func() {
+		<-ctx.Done()
+		listener.Close()
+		relay.close()
+		vt.reportListener("tcp", listener.Addr(), false)
+		vt.reportListener("udp", udpConn.LocalAddr(), false)
+		logger.Verbosef("SOCKS5 listener closed on context done")
+	}()
+
 	options := []socks5.Option{
 		// Hostnames are resolved by the shared tunnel dialer (dial.go).
 		socks5.WithDial(dialer.DialContext),
@@ -216,38 +239,29 @@ func (config *Socks5Config) SpawnRoutine(ctx context.Context, vt *VirtualTun) er
 		socks5.WithAuthMethods(authMethods),
 		// UDP replies are appended onto the slice, so SOCKS gets the
 		// zero-length view of the shared pool
-		socks5.WithBufferPool(socksBuffers)}
+		socks5.WithBufferPool(socksBuffers),
+		socks5.WithAssociateHandle(relay.associate),
+	}
 
 	server := socks5.NewServer(options...)
 	logger.Verbosef("SOCKS5 server object created")
 
-	listener, err := net.Listen("tcp", config.BindAddress)
-	if err != nil {
-		logger.Errorf("SOCKS5 net.Listen failed: %v", err)
-		return err
-	}
-	logger.Verbosef("SOCKS5 listener bound successfully on %s", config.BindAddress)
-
-	go func() {
-		<-ctx.Done()
-		listener.Close()
-		logger.Verbosef("SOCKS5 listener closed on context done")
-	}()
-
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			var opErr *net.OpError
-			if errors.As(err, &opErr) && errors.Is(opErr.Err, net.ErrClosed) {
-				logger.Verbosef("SOCKS5 accept loop exited gracefully on listener close")
-				return nil // Graceful shutdown
+	return func() error {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				var opErr *net.OpError
+				if errors.As(err, &opErr) && errors.Is(opErr.Err, net.ErrClosed) {
+					logger.Verbosef("SOCKS5 accept loop exited gracefully on listener close")
+					return nil // Graceful shutdown
+				}
+				logger.Errorf("SOCKS5 accept error: %v", err)
+				return err
 			}
-			logger.Errorf("SOCKS5 accept error: %v", err)
-			return err
+			logger.Verbosef("SOCKS5 accepted connection from %s", conn.RemoteAddr())
+			go config.serveAccepted(server, dialer, logger, conn)
 		}
-		logger.Verbosef("SOCKS5 accepted connection from %s", conn.RemoteAddr())
-		go config.serveAccepted(server, dialer, logger, conn)
-	}
+	}, nil
 }
 
 func (config *Socks5Config) serveAccepted(server *socks5.Server, dialer *tunDialer, logger *device.Logger, conn net.Conn) {
@@ -269,10 +283,10 @@ func (config *Socks5Config) serveAccepted(server *socks5.Server, dialer *tunDial
 	}
 }
 
-// SpawnRoutine spawns an http server.
-func (config *HTTPConfig) SpawnRoutine(ctx context.Context, vt *VirtualTun) error {
+// Listen binds an http server.
+func (config *HTTPConfig) Listen(ctx context.Context, vt *VirtualTun) (func() error, error) {
 	logger := vt.Logger
-	logger.Verbosef("HTTP SpawnRoutine started for bindAddress %s", config.BindAddress)
+	logger.Verbosef("HTTP starting for bindAddress %s", config.BindAddress)
 
 	server := &HTTPServer{
 		config: config,
@@ -289,5 +303,21 @@ func (config *HTTPConfig) SpawnRoutine(ctx context.Context, vt *VirtualTun) erro
 		logger.Verbosef("HTTP using no authentication")
 	}
 
-	return server.ListenAndServe(ctx, "tcp", config.BindAddress)
+	host, _, err := net.SplitHostPort(config.BindAddress)
+	if err != nil {
+		return nil, err
+	}
+	listener, err := net.Listen(listenNetwork("tcp", host), config.BindAddress)
+	if err != nil {
+		logger.Errorf("HTTP net.Listen failed: %v", err)
+		return nil, err
+	}
+	logger.Verbosef("HTTP listener bound successfully on %s", listener.Addr())
+	vt.reportListener("tcp", listener.Addr(), true)
+	go func() {
+		<-ctx.Done()
+		listener.Close()
+		vt.reportListener("tcp", listener.Addr(), false)
+	}()
+	return func() error { return server.Serve(ctx, listener) }, nil
 }
